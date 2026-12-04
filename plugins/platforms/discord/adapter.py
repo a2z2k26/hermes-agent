@@ -1364,44 +1364,7 @@ class DiscordAdapter(DiscordMediaMixin, BasePlatformAdapter):
 
             @self._client.event
             async def on_voice_state_update(member, before, after):
-                """Track voice channel join/leave events and optional auto-join."""
-                # Ignore the bot itself
-                if member == adapter_self._client.user:
-                    return
-
-                guild_id = member.guild.id
-                joined = before.channel is None and after.channel is not None
-                left = before.channel is not None and after.channel is None
-                switched = (
-                    before.channel is not None
-                    and after.channel is not None
-                    and before.channel != after.channel
-                )
-
-                if (joined or switched) and after.channel is not None:
-                    await adapter_self._maybe_auto_join_voice_channel(member, after.channel)
-                if (left or switched) and before.channel is not None:
-                    await adapter_self._maybe_auto_leave_voice_channel(member, before.channel)
-                await adapter_self._handle_tracked_user_voice_state(member, before, after)
-
-                # Only track channel awareness logs for guilds where the bot is connected.
-                bot_guild_ids = set(adapter_self._voice_clients.keys())
-                if not bot_guild_ids:
-                    return
-                guild_id = member.guild.id
-                if guild_id not in bot_guild_ids:
-                    return
-
-                if joined or left or switched:
-                    logger.info(
-                        "Voice state: %s (%d) %s (guild %d)",
-                        member.display_name,
-                        member.id,
-                        "joined " + after.channel.name if joined
-                        else "left " + before.channel.name if left
-                        else f"moved {before.channel.name} -> {after.channel.name}",
-                        guild_id,
-                    )
+                await adapter_self._on_voice_state_update(member, before, after)
             if self._slash_commands:
                 # Registration walks the skill catalog on disk (#110707); keep the loop free.
                 await asyncio.to_thread(self._register_slash_commands)
@@ -3496,6 +3459,44 @@ class DiscordAdapter(DiscordMediaMixin, BasePlatformAdapter):
                         break
                 if getattr(guild, "id", None) in self._voice_clients:
                     break
+
+    async def _on_voice_state_update(self, member, before, after) -> None:
+        """Track voice channel join/leave events and optional auto-join."""
+        if member == self._client.user:
+            return
+
+        # ``after`` is the member's live VoiceState: a leave during the awaits below
+        # sets after.channel to None, so read both channels once, before any await.
+        old_channel, new_channel = before.channel, after.channel
+        joined = old_channel is None and new_channel is not None
+        left = old_channel is not None and new_channel is None
+        switched = (
+            old_channel is not None
+            and new_channel is not None
+            and old_channel != new_channel
+        )
+
+        if joined or switched:
+            await self._maybe_auto_join_voice_channel(member, new_channel)
+        if left or switched:
+            await self._maybe_auto_leave_voice_channel(member, old_channel)
+        await self._handle_tracked_user_voice_state(member, before, after)
+
+        # Only track channel awareness logs for guilds where the bot is connected.
+        guild_id = member.guild.id
+        if guild_id not in self._voice_clients:
+            return
+
+        if joined or left or switched:
+            logger.info(
+                "Voice state: %s (%d) %s (guild %d)",
+                member.display_name,
+                member.id,
+                "joined " + new_channel.name if joined
+                else "left " + old_channel.name if left
+                else f"moved {old_channel.name} -> {new_channel.name}",
+                guild_id,
+            )
 
     async def _maybe_auto_join_voice_channel(self, member, channel) -> bool:
         """Opt-in: join an authorized user's Discord voice channel on join/switch.
