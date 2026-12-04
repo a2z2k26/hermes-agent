@@ -1119,6 +1119,32 @@ class TestDiscordVoiceChannelMethods:
         adapter._reset_voice_timeout.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_voice_state_update_survives_leave_during_auto_join(self, caplog):
+        """discord.py passes the member's live VoiceState as ``after``; a leave while the
+        auto-join greeting is awaited sets after.channel to None before the log line runs."""
+        adapter = self._make_adapter()
+        guild = SimpleNamespace(id=111, name="Hermes Server")
+        channel = SimpleNamespace(id=456, name="marcion-voice", guild=guild)
+        member = SimpleNamespace(id=42, display_name="Az", bot=False, guild=guild)
+        before = SimpleNamespace(channel=None)
+        after = SimpleNamespace(channel=channel)
+        adapter._client.user = SimpleNamespace(id=999)
+        adapter._voice_clients = {111: MagicMock(channel=channel)}
+
+        async def leave_mid_greeting(_member, _channel):
+            after.channel = None
+
+        adapter._maybe_auto_join_voice_channel = AsyncMock(side_effect=leave_mid_greeting)
+        adapter._maybe_auto_leave_voice_channel = AsyncMock()
+        adapter._handle_tracked_user_voice_state = AsyncMock()
+
+        with caplog.at_level("INFO"):
+            await adapter._on_voice_state_update(member, before, after)
+
+        adapter._maybe_auto_join_voice_channel.assert_awaited_once_with(member, channel)
+        assert "joined marcion-voice" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_untracked_user_voice_state_is_ignored(self):
         adapter = self._make_adapter()
         adapter.config.extra = {"voice_auto_join_users": [self._BUMBA_USER]}
